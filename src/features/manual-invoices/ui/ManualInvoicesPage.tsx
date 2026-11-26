@@ -15,8 +15,8 @@ import {
   useManualInvoicePaymentKpisQuery,
 } from '../model/useManualInvoicesQueries'
 import type { ManualInvoiceRow, ManualPaymentMethod } from '../model/manualInvoices.types'
-import type { PosVariant } from '../../pos/model/pos.types'
-import { useDiscountPinConfigQuery, usePosVariantsQuery } from '../../pos/model/usePosQueries'
+import { useDiscountPinConfigQuery } from '../../pos/model/usePosQueries'
+import { findPosVariantByCode } from '../../pos/services/posService'
 import { validateDiscountPin } from '../../pos/services/discountPinService'
 import { useLayawayKpisQuery } from '../../layaways/model/useLayawayQueries'
 import { ManualInvoiceReceipt } from './ManualInvoiceReceipt'
@@ -109,6 +109,7 @@ export function ManualInvoicesPage() {
   const barcodeRef = useRef<HTMLInputElement>(null)
   const [barcodeInput, setBarcodeInput] = useState('')
   const [barcodeFeedback, setBarcodeFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
+  const [isBarcodeSearching, setIsBarcodeSearching] = useState(false)
 
   const invoicesQuery = useManualInvoicesQuery(user?.storeId)
   const manualKpisQuery = useManualInvoiceKpisQuery(user?.storeId, isAdminUser, filterDate)
@@ -120,8 +121,6 @@ export function ManualInvoicesPage() {
   const discountPinQuery = useDiscountPinConfigQuery(user?.storeId)
   const pinRequired =
     discountPinQuery.data?.enabled === true && discountPinQuery.data?.hasPin === true
-  const variantsQuery = usePosVariantsQuery(user?.storeId)
-
   const isSelectedToday = filterDate === getTodayIsoDateColombia()
   const selectedDateObj = useMemo(() => new Date(`${filterDate}T12:00:00`), [filterDate])
   const formattedSelectedDay = useMemo(() => {
@@ -231,61 +230,78 @@ export function ManualInvoicesPage() {
     })
   }
 
-  function addByBarcode(code: string) {
+  async function addByBarcode(code: string) {
     const trimmed = code.trim().toUpperCase()
-    if (!trimmed) return
-    const source: PosVariant[] = (variantsQuery.data as PosVariant[] | undefined) ?? []
-    const match = source.find(
-      (it: PosVariant) => it.barcode.toUpperCase() === trimmed || it.sku.toUpperCase() === trimmed,
-    )
-    if (!match) {
-      setBarcodeFeedback({ type: 'err', msg: `No encontrado en inventario: ${trimmed}` })
-      setBarcodeInput('')
+    if (!trimmed || isBarcodeSearching) return
+    if (!user?.storeId) {
+      setBarcodeFeedback({ type: 'err', msg: 'No hay una tienda activa para buscar el código.' })
       return
     }
-    const stock = match.inventory_stock?.[0]?.quantity_on_hand ?? 0
-    const existing = draftItems.find((item) => item.variantId === match.id)
-    if (existing) {
-      if (existing.quantity >= stock) {
-        setBarcodeFeedback({ type: 'err', msg: `Stock máximo alcanzado: ${stock} ud.` })
-        setBarcodeInput('')
+
+    setIsBarcodeSearching(true)
+    setBarcodeFeedback(null)
+
+    try {
+      const match = await findPosVariantByCode(user.storeId, trimmed)
+      if (!match) {
+        setBarcodeFeedback({ type: 'err', msg: `No encontrado en inventario: ${trimmed}` })
         return
       }
-      setDraftItems((prev) =>
-        prev.map((item) =>
-          item.variantId === match.id ? { ...item, quantity: item.quantity + 1 } : item,
-        ),
-      )
-      setBarcodeFeedback({ type: 'ok', msg: `+1 ${match.products?.name ?? match.sku}` })
-      setBarcodeInput('')
-      return
-    }
-    if (stock <= 0) {
-      setBarcodeFeedback({ type: 'err', msg: `Sin stock: ${match.products?.name ?? match.sku}` })
-      setBarcodeInput('')
-      return
-    }
-    const productName = match.products?.name ?? match.sku
-    const parts = [productName, match.size, match.color].filter(Boolean)
-    const description = parts.join(' - ')
-    setDraftItems((prev) => {
-      const emptyIdx = prev.findIndex(
-        (item) => !item.variantId && !item.description.trim() && item.unitPrice === 0,
-      )
-      if (emptyIdx !== -1) {
-        return prev.map((item, i) =>
-          i === emptyIdx
-            ? { ...item, description, unitPrice: Number(match.sale_price), costPrice: Number(match.cost_price), minSalePrice: match.suggested_price != null ? Number(match.suggested_price) : Number(match.sale_price), variantId: match.id }
-            : item,
+
+      const stock = match.inventory_stock?.[0]?.quantity_on_hand ?? 0
+      const existing = draftItems.find((item) => item.variantId === match.id)
+      if (existing) {
+        if (existing.quantity >= stock) {
+          setBarcodeFeedback({ type: 'err', msg: `Stock máximo alcanzado: ${stock} ud.` })
+          return
+        }
+        setDraftItems((prev) =>
+          prev.map((item) =>
+            item.variantId === match.id ? { ...item, quantity: item.quantity + 1 } : item,
+          ),
         )
+        setBarcodeFeedback({ type: 'ok', msg: `+1 ${match.products?.name ?? match.sku}` })
+        return
       }
-      return [
-        ...prev,
-        { id: createClientId(), description, quantity: 1, unitPrice: Number(match.sale_price), costPrice: Number(match.cost_price), minSalePrice: match.suggested_price != null ? Number(match.suggested_price) : Number(match.sale_price), variantId: match.id, discount: 0 },
-      ]
-    })
-    setBarcodeFeedback({ type: 'ok', msg: `✓ ${productName} — ${formatCop(Number(match.sale_price))}` })
-    setBarcodeInput('')
+
+      if (stock <= 0) {
+        setBarcodeFeedback({ type: 'err', msg: `Sin stock: ${match.products?.name ?? match.sku}` })
+        return
+      }
+
+      const productName = match.products?.name ?? match.sku
+      const parts = [productName, match.size, match.color].filter(Boolean)
+      const description = parts.join(' - ')
+      setDraftItems((prev) => {
+        const emptyIdx = prev.findIndex(
+          (item) => !item.variantId && !item.description.trim() && item.unitPrice === 0,
+        )
+        if (emptyIdx !== -1) {
+          return prev.map((item, i) =>
+            i === emptyIdx
+              ? { ...item, description, unitPrice: Number(match.sale_price), costPrice: Number(match.cost_price), minSalePrice: match.suggested_price != null ? Number(match.suggested_price) : Number(match.sale_price), variantId: match.id }
+              : item,
+          )
+        }
+        return [
+          ...prev,
+          { id: createClientId(), description, quantity: 1, unitPrice: Number(match.sale_price), costPrice: Number(match.cost_price), minSalePrice: match.suggested_price != null ? Number(match.suggested_price) : Number(match.sale_price), variantId: match.id, discount: 0 },
+        ]
+      })
+      setBarcodeFeedback({ type: 'ok', msg: `✓ ${productName} — ${formatCop(Number(match.sale_price))}` })
+    } catch (error) {
+      setBarcodeFeedback({
+        type: 'err',
+        msg: error instanceof Error
+          ? `Error al consultar el inventario: ${error.message}`
+          : 'Error al consultar el inventario.',
+      })
+    } finally {
+      setIsBarcodeSearching(false)
+      setBarcodeInput((current) =>
+        current.trim().toUpperCase() === trimmed ? '' : current,
+      )
+    }
   }
 
   const cleanedItemsForValidation = draftItems
@@ -720,29 +736,31 @@ export function ManualInvoicesPage() {
         {/* Barcode scanner — optional inventory lookup */}
         <div className="mt-5 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3">
           <p className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-500">Buscar en inventario (opcional)</p>
-          <div className="flex gap-2">
+          <div className="flex min-w-0 gap-2">
             <input
               ref={barcodeRef}
               type="text"
               value={barcodeInput}
               onChange={(e) => setBarcodeInput(e.target.value.toUpperCase())}
-              onKeyDown={(e) => { if (e.key === 'Enter') { addByBarcode(barcodeInput) } }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { void addByBarcode(barcodeInput) } }}
               placeholder="Escanea o escribe código de barras…"
               autoComplete="off"
               className="flex-1 min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-amber-400 focus:outline-none"
             />
             <button
               type="button"
-              onClick={() => addByBarcode(barcodeInput)}
-              className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-900 hover:bg-amber-300"
+              onClick={() => void addByBarcode(barcodeInput)}
+              disabled={!barcodeInput.trim() || isBarcodeSearching || !user?.storeId}
+              aria-label={isBarcodeSearching ? 'Buscando código' : 'Buscar código'}
+              className="shrink-0 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-900 hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              +
+              {isBarcodeSearching ? '…' : '+'}
             </button>
           </div>
           {barcodeFeedback && (
             <p className={`mt-2 text-xs font-medium ${
               barcodeFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'
-            }`}>
+            }`} role="status" aria-live="polite">
               {barcodeFeedback.msg}
             </p>
           )}
@@ -763,12 +781,12 @@ export function ManualInvoicesPage() {
                     : 'border-zinc-800 bg-zinc-950/60'
                 }`}
               >
-                <div className="grid gap-2 md:grid-cols-[1.5fr_90px_120px_auto]">
+                <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(5rem,auto)] xl:grid-cols-[minmax(0,1.5fr)_90px_120px_auto]">
                   <input
                     value={item.description}
                     onChange={(event) => updateDraftItem(item.id, 'description', event.target.value)}
                     placeholder={`Descripcion item ${index + 1}`}
-                    className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm"
+                    className="min-w-0 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm"
                   />
                   <input
                     type="number"
@@ -782,12 +800,12 @@ export function ManualInvoicesPage() {
                         Math.max(1, parseIntegerInput(event.target.value, 1)),
                       )
                     }
-                    className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm"
+                    className="min-w-0 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm"
                   />
                   {item.variantId ? (
-                    <div className="flex flex-col justify-center rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2">
+                    <div className="flex min-w-0 w-full flex-col justify-center rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2">
                       <span className="text-[10px] leading-none text-zinc-500 select-none">precio fijo</span>
-                      <span className="text-sm font-semibold text-emerald-300 select-none">
+                      <span className="truncate text-sm font-semibold text-emerald-300 select-none">
                         {formatCopInput(item.unitPrice)}
                       </span>
                     </div>
@@ -805,18 +823,18 @@ export function ManualInvoicesPage() {
                           Math.max(0, parseCopIntegerInput(event.target.value, 0)),
                         )
                       }
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm"
+                      className="min-w-0 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm"
                     />
                   )}
                   <button
                     type="button"
                     onClick={() => removeDraftItem(item.id)}
-                    className="rounded-lg border border-rose-500/40 px-3 py-2 text-xs text-rose-300"
+                    className="w-full whitespace-nowrap rounded-lg border border-rose-500/40 px-3 py-2 text-xs text-rose-300 sm:w-auto"
                   >
                     Quitar
                   </button>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <span className="text-xs text-zinc-500 shrink-0">Dcto:</span>
                   <input
                     type="text"

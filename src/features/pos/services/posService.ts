@@ -6,19 +6,77 @@ import type {
 } from '../model/pos.types'
 
 export async function listPosVariants(storeId: string) {
-  const { data, error } = await supabase
-    .from('product_variants')
-    .select('id, sku, barcode, size, color, cost_price, sale_price, suggested_price, products(name), inventory_stock(quantity_on_hand)')
-    .eq('store_id', storeId)
-    .eq('is_active', true)
-    .order('created_at', { ascending: false })
-    .limit(400)
+  const pageSize = 1000
+  const variants: PosVariant[] = []
 
-  if (error) {
-    throw new Error(error.message)
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('product_variants')
+      .select('id, sku, barcode, size, color, cost_price, sale_price, suggested_price, products(name), inventory_stock(quantity_on_hand)')
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1)
+
+    if (error) {
+      throw new Error(error.message)
+    }
+
+    const page = (data ?? []) as unknown as PosVariant[]
+    variants.push(...page)
+
+    if (page.length < pageSize) {
+      return variants
+    }
+  }
+}
+
+function escapeLikePattern(value: string) {
+  return value.replace(/[\\%_]/g, '\\$&')
+}
+
+export async function findPosVariantByCode(
+  storeId: string,
+  code: string,
+): Promise<PosVariant | null> {
+  const trimmedCode = code.trim()
+  if (!trimmedCode) return null
+
+  const pattern = escapeLikePattern(trimmedCode)
+  const select =
+    'id, sku, barcode, size, color, cost_price, sale_price, suggested_price, products(name), inventory_stock(quantity_on_hand)'
+
+  const [barcodeResult, skuResult] = await Promise.all([
+    supabase
+      .from('product_variants')
+      .select(select)
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .ilike('barcode', pattern)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from('product_variants')
+      .select(select)
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .ilike('sku', pattern)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ])
+
+  if (barcodeResult.error) {
+    throw new Error(barcodeResult.error.message)
+  }
+  if (skuResult.error) {
+    throw new Error(skuResult.error.message)
   }
 
-  return (data ?? []) as unknown as PosVariant[]
+  const match = barcodeResult.data ?? skuResult.data
+  return (match as unknown as PosVariant | null) ?? null
 }
 
 export async function createPosSale(payload: PosSalePayload) {

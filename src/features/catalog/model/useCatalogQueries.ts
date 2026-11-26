@@ -115,7 +115,10 @@ export function useVariantMutations(storeId?: string, products?: Product[]) {
   const queryClient = useQueryClient()
 
   const invalidate = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['catalog', 'variants', storeId] })
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['catalog', 'variants', storeId] }),
+      queryClient.invalidateQueries({ queryKey: ['pos', 'variants', storeId] }),
+    ])
   }
 
   return {

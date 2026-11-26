@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   adjustStock,
   createInventoryItem,
@@ -10,6 +10,13 @@ import {
 import type { InventoryItemInput, StockAdjustmentInput } from './inventory.types'
 
 const STOCK_KEY = (storeId?: string) => ['inventory', 'stock', storeId] as const
+
+async function invalidateInventoryQueries(queryClient: QueryClient, storeId?: string) {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: STOCK_KEY(storeId) }),
+    queryClient.invalidateQueries({ queryKey: ['pos', 'variants', storeId] }),
+  ])
+}
 
 export function useInventoryStockQuery(storeId?: string) {
   return useQuery({
@@ -36,9 +43,7 @@ export function useCreateInventoryItemMutation(storeId?: string) {
   return useMutation({
     mutationFn: (input: InventoryItemInput) =>
       createInventoryItem(storeId as string, input),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: STOCK_KEY(storeId) })
-    },
+    onSuccess: () => invalidateInventoryQueries(queryClient, storeId),
   })
 }
 
@@ -52,9 +57,7 @@ export function useUpdateInventoryItemMutation(storeId?: string) {
         stockId: string
       },
     ) => updateInventoryItem(input),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: STOCK_KEY(storeId) })
-    },
+    onSuccess: () => invalidateInventoryQueries(queryClient, storeId),
   })
 }
 
@@ -70,9 +73,7 @@ export function useDeleteInventoryItemMutation(storeId?: string) {
       variantId: string
       stockId: string
     }) => deleteInventoryItem(productId, variantId, stockId),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: STOCK_KEY(storeId) })
-    },
+    onSuccess: () => invalidateInventoryQueries(queryClient, storeId),
   })
 }
 
@@ -82,9 +83,7 @@ export function useAdjustStockMutation(storeId?: string, userId?: string) {
   return useMutation({
     mutationFn: (input: StockAdjustmentInput) =>
       adjustStock(storeId as string, userId as string, input),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: STOCK_KEY(storeId) })
-    },
+    onSuccess: () => invalidateInventoryQueries(queryClient, storeId),
   })
 }
 
